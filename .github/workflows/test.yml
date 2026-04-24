@@ -10,19 +10,37 @@ permissions:
   pull-requests: write
 
 jobs:
+  check-efterlev-available:
+    name: Check if Efterlev has a real PyPI release
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - name: Query PyPI for latest Efterlev version
+        id: check
+        run: |
+          set -euo pipefail
+          VERSION="$(curl -sf https://pypi.org/pypi/efterlev/json | python3 -c "import json, sys; print(json.load(sys.stdin)['info']['version'])")"
+          echo "Latest Efterlev on PyPI: $VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          # Placeholder is 0.0.0. Any real release is 0.1.0 or higher.
+          if [ "$VERSION" = "0.0.0" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Efterlev is at placeholder 0.0.0; self-test will skip until a real release lands (tracked in Efterlev SPEC-05 exit criterion)."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
   self-test:
     name: Self-test action against fixture
+    needs: check-efterlev-available
+    if: needs.check-efterlev-available.outputs.skip == 'false'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         install-method: [pipx, container]
-        fail-on-finding: ['false', 'true']
-        exclude:
-          # Known-finding fixture with fail-on-finding=true will exit non-zero
-          # by design; we exercise both branches via a dedicated expected-failure
-          # job below rather than mixing them into the matrix.
-          - fail-on-finding: 'true'
     steps:
       - uses: actions/checkout@v5
 
@@ -32,13 +50,12 @@ jobs:
           target-dir: tests/fixture
           install-method: ${{ matrix.install-method }}
           run-gap-agent: 'false'
-          fail-on-finding: ${{ matrix.fail-on-finding }}
+          fail-on-finding: 'false'
           comment-on-pr: 'false'
 
-      - name: Assert findings were detected
+      - name: Assert a report was produced
         run: |
           set -euo pipefail
-          # The fixture has at least one deliberate gap; expect > 0 findings
           if [ -z "$(ls tests/fixture/.efterlev/reports/*.html 2>/dev/null)" ]; then
             echo "::error::No HTML report produced by scan"
             exit 1
@@ -48,6 +65,8 @@ jobs:
 
   fail-on-finding-exits-nonzero:
     name: fail-on-finding=true must exit non-zero on known-finding fixture
+    needs: check-efterlev-available
+    if: needs.check-efterlev-available.outputs.skip == 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
