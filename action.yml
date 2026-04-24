@@ -1,0 +1,89 @@
+name: 'Efterlev compliance scan'
+description: 'Run the Efterlev FedRAMP 20x compliance scanner against your Terraform and post findings as a sticky PR comment.'
+author: 'Efterlev project'
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  target-dir:
+    description: 'Directory to scan, relative to the workspace.'
+    required: false
+    default: '.'
+  baseline:
+    description: 'FRMR baseline name (fedramp-20x-moderate is the v1 default).'
+    required: false
+    default: 'fedramp-20x-moderate'
+  efterlev-version:
+    description: 'Efterlev version to install. "latest" pulls the newest stable PyPI release.'
+    required: false
+    default: 'latest'
+  run-gap-agent:
+    description: 'Run the Gap Agent after scanning. Requires ANTHROPIC_API_KEY in env.'
+    required: false
+    default: 'false'
+  fail-on-finding:
+    description: 'Exit non-zero if any scan finding is detected.'
+    required: false
+    default: 'false'
+  comment-on-pr:
+    description: 'Post or update a sticky PR comment with scan results. Only applies to pull_request events.'
+    required: false
+    default: 'true'
+  install-method:
+    description: 'How to install Efterlev: "pipx" or "container".'
+    required: false
+    default: 'pipx'
+
+outputs:
+  findings-count:
+    description: 'Total number of detector findings produced by the scan.'
+    value: ${{ steps.scan.outputs.findings-count }}
+  report-path:
+    description: 'Filesystem path to the HTML report produced by the scan.'
+    value: ${{ steps.scan.outputs.report-path }}
+  store-dir:
+    description: 'Filesystem path to the .efterlev/ provenance store.'
+    value: ${{ steps.scan.outputs.store-dir }}
+  has-regressions:
+    description: 'Whether drift/regressions were detected. Always false at v1.0.0; reserved for the future Drift Agent integration.'
+    value: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Install Efterlev
+      shell: bash
+      run: ${{ github.action_path }}/scripts/install.sh
+      env:
+        EFTERLEV_INSTALL_METHOD: ${{ inputs.install-method }}
+        EFTERLEV_VERSION: ${{ inputs.efterlev-version }}
+
+    - name: Run scan
+      id: scan
+      shell: bash
+      run: ${{ github.action_path }}/scripts/run-scan.sh
+      env:
+        EFTERLEV_TARGET_DIR: ${{ inputs.target-dir }}
+        EFTERLEV_BASELINE: ${{ inputs.baseline }}
+        EFTERLEV_RUN_GAP_AGENT: ${{ inputs.run-gap-agent }}
+        EFTERLEV_FAIL_ON_FINDING: ${{ inputs.fail-on-finding }}
+
+    - name: Post sticky PR comment
+      if: inputs.comment-on-pr == 'true' && github.event_name == 'pull_request'
+      shell: bash
+      run: ${{ github.action_path }}/scripts/post-comment.sh
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        FINDINGS_COUNT: ${{ steps.scan.outputs.findings-count }}
+        REPORT_PATH: ${{ steps.scan.outputs.report-path }}
+        STORE_DIR: ${{ steps.scan.outputs.store-dir }}
+
+    - name: Upload report artifact
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: efterlev-report-${{ github.run_id }}
+        path: ${{ steps.scan.outputs.store-dir }}/reports/
+        if-no-files-found: warn
+        retention-days: 30

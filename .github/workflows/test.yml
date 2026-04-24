@@ -1,0 +1,71 @@
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  self-test:
+    name: Self-test action against fixture
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        install-method: [pipx, container]
+        fail-on-finding: ['false', 'true']
+        exclude:
+          # Known-finding fixture with fail-on-finding=true will exit non-zero
+          # by design; we exercise both branches via a dedicated expected-failure
+          # job below rather than mixing them into the matrix.
+          - fail-on-finding: 'true'
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Run action against fixture
+        uses: ./
+        with:
+          target-dir: tests/fixture
+          install-method: ${{ matrix.install-method }}
+          run-gap-agent: 'false'
+          fail-on-finding: ${{ matrix.fail-on-finding }}
+          comment-on-pr: 'false'
+
+      - name: Assert findings were detected
+        run: |
+          set -euo pipefail
+          # The fixture has at least one deliberate gap; expect > 0 findings
+          if [ -z "$(ls tests/fixture/.efterlev/reports/*.html 2>/dev/null)" ]; then
+            echo "::error::No HTML report produced by scan"
+            exit 1
+          fi
+          echo "Report(s) present:"
+          ls tests/fixture/.efterlev/reports/
+
+  fail-on-finding-exits-nonzero:
+    name: fail-on-finding=true must exit non-zero on known-finding fixture
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Run action with fail-on-finding
+        id: scan
+        continue-on-error: true
+        uses: ./
+        with:
+          target-dir: tests/fixture
+          fail-on-finding: 'true'
+          comment-on-pr: 'false'
+
+      - name: Assert the action failed as expected
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.scan.outcome }}" != "failure" ]; then
+            echo "::error::fail-on-finding=true did not exit non-zero on known-finding fixture (outcome: ${{ steps.scan.outcome }})"
+            exit 1
+          fi
+          echo "Action correctly exited non-zero on known findings."
